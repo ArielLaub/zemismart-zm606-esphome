@@ -7,9 +7,6 @@ binary_sensor:
     pin: {number: "${pin}", mode: INPUT_PULLUP, inverted: true}
     filters: [{delayed_on: 15ms}, {delayed_off: 30ms}]
     on_press: [{script.execute: "press_${n}"}]
-  - platform: template
-    name: "Button ${n} light"   # what the wall light shows
-    lambda: 'return p2p::light(${n});'
 
 script:
   - id: press_${n}
@@ -26,6 +23,14 @@ button:
     name: "Button ${n} press"   # the same as pressing it on the wall
     on_press: [{script.execute: "press_${n}"}]
 
+switch:
+  - platform: template
+    name: "Button ${n} relay"   # the relay inside the switch; not tied to the button. Its light is dark while it is on
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    on_turn_on: [{lambda: 'p2p::set_relay(${n}, true);'}]
+    on_turn_off: [{lambda: 'p2p::set_relay(${n}, false);'}]
+
 select:
   - platform: template
     name: "Button ${n} action"
@@ -34,7 +39,7 @@ select:
       - "None"
       - "Shelly"
       - "Home Assistant"
-      # - "AC Bedroom (L1.001)"   # one line per CoolMaster unit, its id in parentheses
+      - "AC"
     optimistic: true
     restore_value: true
     initial_option: "${action}"
@@ -42,7 +47,7 @@ select:
 
 text:
   - platform: template
-    name: "Button ${n} target"   # Shelly: address/output (1-4). Home Assistant: what to run, what the light follows. AC: not used
+    name: "Button ${n} target"   # Shelly: address/output (1-4). AC: CoolMaster address/unit. Home Assistant: what to run, what the light follows
     entity_category: config
     mode: text
     optimistic: true
@@ -52,6 +57,10 @@ text:
     on_value: [{lambda: 'p2p::set_target(${n}, x);'}]
 
 text_sensor:
+  - platform: template
+    name: "Button ${n} light"   # what the wall light does: On, Dimmed, or Off while its relay is on
+    update_interval: 100ms
+    lambda: 'return p2p::light_changed(${n});'
   - platform: template
     name: "Button ${n} status"
     entity_category: diagnostic

@@ -1,8 +1,8 @@
 // Wall switch without a hub. Button 1 is the top one. Each button has an action and a target, set from Home Assistant (p2p_button.yaml):
-//   Shelly          192.168.1.101/4     output 1-4. The switch calls the Shelly; the Shelly calls back (/b/<button>/<0|1>) and only that changes the light.
+//   Shelly          192.168.1.101/4    output 1-4. The switch calls the Shelly; the Shelly calls back (/b/<button>/<0|1>) and only that changes the light.
 //   Home Assistant  input_button.x, binary_sensor.y   runs the first (automation, script, scene, button, input_button, input_boolean, switch or light) over the
 //                                       ESPHome connection; the light follows the second (optional).
-//   AC name (unit)  no target           a CoolMaster unit, over its TCP port 10102. It can't call back, so the switch asks it.
+//   AC              192.168.1.110/L1.001   CoolMaster address / unit, over its TCP port 10102. It can't call back, so the switch asks it.
 #pragma once
 #include <Arduino.h>
 #include <WiFi.h>
@@ -24,7 +24,7 @@ struct Target { int8_t type; char ip[16]; int ch; char unit[12]; };
 
 static int count = 0, led[MAX];
 static Target T[MAX] = {}, old_t[MAX] = {};              // old_t: a Shelly that still has our callbacks
-static char cool_ip[16] = "", reg_ip[16] = "";
+static char reg_ip[16] = "";
 static volatile uint8_t old_tries[MAX];
 static volatile uint16_t gen[MAX];                       // counts edits: results for an older target are dropped
 static volatile int8_t want[MAX] = {-1, -1, -1, -1}, status[MAX];   // want: last reported value, -1 = unknown
@@ -33,7 +33,9 @@ static QueueHandle_t q;
 // Main loop only:
 static std::string action_s[MAX], target_s[MAX], run_s[MAX], follow_s[MAX], subscribed[MAX];
 static char label[MAX][48];                              // the Shelly output's own name (written by the worker)
+static std::vector<std::pair<const char *, const char *>> ac_names;   // unit -> name, only for the status text
 static uint32_t edited[MAX], reboot_at = 0;
+static bool relay[MAX] = {};                             // switched only from Home Assistant; off at startup
 
 static Target target(int i) { Target t; taskENTER_CRITICAL(); t = T[i]; taskEXIT_CRITICAL(); return t; }  // the macros open a scope
 static void report(int i, bool on) {
@@ -108,9 +110,8 @@ static void remove_old_hooks(int i) {
 }
 
 // One CoolMaster command; returns the reply, "" if there was none. Prompt ">" before and after.
-static String cool(const String &cmd) {
-  char ip[16]; taskENTER_CRITICAL(); memcpy(ip, cool_ip, 16); taskEXIT_CRITICAL();
-  WiFiClient c; if (!ip[0] || !c.connect(ip, 10102, 1000)) return "";
+static String cool(const char *ip, const String &cmd) {
+  WiFiClient c; if (!c.connect(ip, 10102, 1000)) return "";
   String out; bool sent = false; uint32_t t = millis();
   while (millis() - t < 2500) {
     int n = c.available();
@@ -125,7 +126,7 @@ static String cool(const String &cmd) {
 }
 // 1 on, 0 off, -1 no answer, -2 no such unit
 static int ac_state(const Target &g) {
-  String r = cool("ls2 " + String(g.unit)); if (r == "") return -1;
+  String r = cool(g.ip, "ls2 " + String(g.unit)); if (r == "") return -1;
   int p = r.indexOf(String(g.unit) + " "); if (p < 0) return -2;
   String s = r.substring(p + strlen(g.unit)); s.trim();
   return s.startsWith("ON") ? 1 : s.startsWith("OFF") ? 0 : -2;
@@ -143,7 +144,7 @@ static void do_press(int i) {
   if (g.type == SHELLY) ok = rpc(g.ip, "Switch.Toggle", "{\"id\":" + String(g.ch) + "}") != "";
   if (g.type == AC) {
     int s = ac_state(g);
-    if (s >= 0) ok = cool(String(s ? "off " : "on ") + g.unit).indexOf("OK") >= 0;
+    if (s >= 0) ok = cool(g.ip, String(s ? "off " : "on ") + g.unit).indexOf("OK") >= 0;
     if (ok) { want[i] = s; fast_until[i] = millis() + 10000; next_check[i] = millis() + 300; }   // the light waits until the unit itself says so
   }
   if (!ok) { errors[i]++; pressed_at[i] = 0; }
@@ -197,7 +198,6 @@ static std::string trim(std::string s) {
 
 static void apply(int i) {
   Target n = {}; const std::string &s = target_s[i], &a = action_s[i]; bool ok = true;
-  size_t open = a.rfind('('), close = a.rfind(')');
   if (a == "Shelly") {
     n.type = SHELLY;
     size_t p = s.find('/'); ok = p != std::string::npos && s.size() == p + 2 && s[p + 1] >= '1' && s[p + 1] <= '4' && parse_ip(s.substr(0, p), n.ip);
@@ -206,8 +206,11 @@ static void apply(int i) {
     n.type = HA;
     size_t p = s.find(','); run_s[i] = trim(s.substr(0, p)); follow_s[i] = p == std::string::npos ? "" : trim(s.substr(p + 1));
     ok = ha_verb(run_s[i]) != nullptr && (follow_s[i].empty() || follow_s[i].find('.') != std::string::npos);
-  } else if (open != std::string::npos && close != std::string::npos && close > open + 1 && close - open - 1 < sizeof n.unit) {
-    n.type = AC; strcpy(n.unit, a.substr(open + 1, close - open - 1).c_str());  // "AC Bedroom (L1.001)"
+  } else if (a == "AC") {
+    n.type = AC;
+    size_t p = s.find('/'); std::string u = p == std::string::npos ? "" : s.substr(p + 1);
+    ok = u.size() >= 4 && u.size() < sizeof n.unit && u[0] == 'L' && u.find('.') != std::string::npos && u.find_first_not_of("0123456789.", 1) == std::string::npos && parse_ip(s.substr(0, p), n.ip);
+    if (ok) strcpy(n.unit, u.c_str());
   }
   if (!ok) { n = {}; n.type = BAD; }
   Target o = target(i);
@@ -220,18 +223,24 @@ static void apply(int i) {
 }
 inline void set_action(int n, const std::string &s) { action_s[n - 1] = s; edited[n - 1] = millis() | 1; }
 inline void set_target(int n, const std::string &s) { target_s[n - 1] = trim(s); edited[n - 1] = millis() | 1; }
-inline void set_coolmaster(const std::string &s) {
-  char ip[16] = ""; parse_ip(s, ip);
-  taskENTER_CRITICAL(); memcpy(cool_ip, ip, 16); taskEXIT_CRITICAL();
-  for (int i = 0; i < count; i++) if (T[i].type == AC) next_check[i] = millis();
-}
 static bool ha_ready() { return esphome::api::global_api_server != nullptr && esphome::api::global_api_server->is_connected_with_state_subscription(); }
-inline bool light(int n) { return want[n - 1] == 1; }
+// What the wall light does: 0 dimmed, 1 on, 2 off (its relay is on).
+static int light(int i) { return relay[i] ? 2 : want[i] == 1; }
+static const char *const LIGHT[] = {"Dimmed", "On", "Off"};
+inline esphome::optional<std::string> light_changed(int n) {
+  static int8_t last[MAX] = {-1, -1, -1, -1}; int8_t v = light(n - 1);
+  if (v == last[n - 1]) return {};
+  last[n - 1] = v; return std::string(LIGHT[v]);
+}
+inline void set_relay(int n, bool on) { relay[n - 1] = on; }
 inline std::string status_text(int n) {
   int i = n - 1; Target g = target(i);
   if (g.type == HA) return ha_ready() ? "OK: " + run_s[i] : STATUS[S_HA];
   if (status[i] != S_OK) return STATUS[status[i]];
-  if (g.type == AC) return "OK: " + action_s[i];
+  if (g.type == AC) {
+    for (auto &a : ac_names) if (!strcmp(a.first, g.unit)) return std::string("OK: AC ") + a.second;
+    return "OK: " + target_s[i];
+  }
   char l[48]; taskENTER_CRITICAL(); memcpy(l, label[i], sizeof l); taskEXIT_CRITICAL();
   return "OK: " + (l[0] ? std::string(l) : target_s[i]);
 }
@@ -258,8 +267,8 @@ class Handler : public AsyncWebHandler {
       static const char *const TYPE[] = {"none", "shelly", "ha", "ac", "invalid"};
       String s = "{\"ip\":\"" + String(reg_ip) + "\",\"uptime\":" + String((unsigned) (millis() / 1000)) + ",\"buttons\":[";
       for (int i = 0; i < count; i++) {
-        Target g = target(i); String at = g.type == SHELLY ? String(g.ip) + "/" + String(g.ch + 1) : g.type == AC ? String(g.unit) : g.type == HA ? String(ha_entity(i + 1).c_str()) : String("");
-        s += String(i ? "," : "") + "{\"button\":" + String(i + 1) + ",\"type\":\"" + TYPE[g.type] + "\",\"target\":\"" + at + "\",\"status\":\"" + status_text(i + 1).c_str() + "\",\"on\":" + String(want[i]) + ",\"callbacks\":" + String((unsigned) callbacks[i]) + ",\"press_to_light_ms\":" + String((unsigned) round_trip[i]) + ",\"errors\":" + String((unsigned) errors[i]) + "}";
+        Target g = target(i); String at = g.type == SHELLY ? String(g.ip) + "/" + String(g.ch + 1) : g.type == AC ? String(g.ip) + "/" + g.unit : g.type == HA ? String(ha_entity(i + 1).c_str()) : String("");
+        s += String(i ? "," : "") + "{\"button\":" + String(i + 1) + ",\"type\":\"" + TYPE[g.type] + "\",\"target\":\"" + at + "\",\"status\":\"" + status_text(i + 1).c_str() + "\",\"on\":" + String(want[i]) + ",\"relay\":" + String(relay[i] ? 1 : 0) + ",\"light\":\"" + LIGHT[light(i)] + "\"" + ",\"callbacks\":" + String((unsigned) callbacks[i]) + ",\"press_to_light_ms\":" + String((unsigned) round_trip[i]) + ",\"errors\":" + String((unsigned) errors[i]) + "}";
       }
       r->send(200, "application/json", s + "]}"); return;
     }
@@ -298,8 +307,8 @@ inline void loop() {
   }
   if (reboot_at && (int32_t) (millis() - reboot_at) >= 0) { reboot_at = 0; esphome::App.safe_reboot(); }
   for (int i = 0; i < count; i++) {
-    int8_t v = want[i] == 1; if (v == shown[i]) continue; shown[i] = v;
-    if (v) { pinMode(led[i], OUTPUT); digitalWrite(led[i], LOW); } else pinMode(led[i], INPUT_PULLUP);
+    int8_t v = light(i); if (v == shown[i]) continue; shown[i] = v;   // while the relay is on, the light is off
+    if (v) { pinMode(led[i], OUTPUT); digitalWrite(led[i], v == 2 ? HIGH : LOW); } else pinMode(led[i], INPUT_PULLUP);
   }
 }
 }  // namespace p2p

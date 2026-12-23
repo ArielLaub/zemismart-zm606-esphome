@@ -5,7 +5,10 @@ esphome:
   includes: [p2p_switch.h]
   on_boot:
     priority: -100
-    then: [{lambda: 'p2p::setup({24, 26, 14});'}]
+    then:
+      - lambda: |-
+          // p2p::ac_names = {{"L1.001", "Bedroom"}};   // optional: CoolMaster unit names for the status text
+          p2p::setup({24, 26, 14});   // the relay/light pins, top first
   platformio_options:
     # Uascent's published key. Needed for the first (serial) write; the tool that uses it must be patched: tools/patch_ltchiptool.py
     board_build.bkcrypt_coeffs: "4862379a8612784b85c5e25875754528"
@@ -44,17 +47,6 @@ web_server_base:
 interval:
   - interval: 10ms
     then: [{lambda: 'p2p::loop();'}]
-
-text:
-  - platform: template
-    name: "CoolMaster address"   # only for AC buttons
-    entity_category: config
-    mode: text
-    optimistic: true
-    restore_value: true
-    initial_value: ""
-    max_length: 15
-    on_value: [{lambda: 'p2p::set_coolmaster(x);'}]
 
 # Button 1 is the top one. The action and target here are only the first values: edit them on the device's page in Home Assistant.
 packages:

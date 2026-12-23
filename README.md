@@ -182,7 +182,14 @@ With `zm606-3gang-p2p.yaml`, every button has an **action** and a **target**. Yo
 |---|---|---|
 | **Shelly** (Gen2+) | `192.168.1.101/4` (address / output 1-4) | the Shelly says its output is on |
 | **Home Assistant** | `input_button.room_off, binary_sensor.room_active` (what to run, what the light follows) | the second entity is on |
-| **AC** (a CoolMaster unit) | none: pick the unit in the action list | the unit says it's on |
+| **AC** (a CoolMaster unit) | `192.168.1.110/L1.001` (CoolMaster address / unit) | the unit says it's on |
+
+Each button also gets, in Home Assistant:
+
+- **relay**: a switch for the relay inside, off at startup and not tied to the button. The button's light is dark while it's on.
+- **light**: what the light on the wall does: `On`, `Dimmed`, or `Off` while the relay is on.
+- **status**: what the button controls, or what's wrong.
+- **press**: the same as pressing it on the wall.
 
 How a Shelly button works:
 
@@ -194,7 +201,7 @@ Shelly and AC buttons keep working when Home Assistant is down. The switch creat
 
 - **Shelly:** give your Shellys fixed addresses. Shellys with a password aren't supported.
 - **Home Assistant:** allow it once per switch: ESPHome integration, the gear next to the device, "Allow the device to perform Home Assistant actions".
-- **AC:** add your units to the list in `p2p_button.yaml`, and set the CoolMaster address on the device's page. We tested on, off and errors against a simulated CoolMaster, and only read from a real one.
+- **AC:** it uses the CoolMaster's plain TCP port, 10102; its `ls` command lists the units. We tested on, off and errors against a simulated CoolMaster, and only read from a real one.
 - **Security:** anything on your network can call the switch's `/b/` address, which only changes the light on the button.
 
 ## Why it needs special handling
