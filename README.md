@@ -90,6 +90,10 @@ Hold the **labels towards you, with ANT at the module's antenna**. The pads are 
 
 **B. ESP32-C3**
 
+<img src="images/jig-connected.jpg" width="480" alt="The jig on the button board, wired to an ESP32-C3">
+
+*Our setup: the jig pressed onto the module, wired to the ESP32-C3 at the bottom left. The loose white part is a second jig, showing the side that fits over the module. Follow the table, not the wire colors.*
+
 | Module | ESP32-C3 |
 |---|---|
 | TX | GPIO4 |
