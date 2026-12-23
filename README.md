@@ -37,11 +37,11 @@ This comes from **one 3-gang unit**. Yours may have a different board or firmwar
 
 | Pin state | Relay | Light |
 |---|---|---|
-| driven high | on (click) | on |
-| input with pull-up | off, silent | on |
-| driven low | off | off |
+| driven high | on (click) | off |
+| driven low | off | **bright** |
+| input with pull-up | off, silent | **dimmed** |
 
-The middle row is the useful trick: **a light without the relay clicking**, for switches used only as "virtual" buttons.
+So the light is on while the relay is off, which is also how the original firmware behaves. For switches used only as "virtual" buttons, the trick is to **use bright and dimmed instead of on and off: the relay never clicks**. A single light can't be fully dark without its relay switching on.
 
 The 10-pin connector to the mains base is labelled `K1`–`K4`, `5V` and `GND` on the board.
 
@@ -148,7 +148,7 @@ esphome compile zm606-3gang.yaml
 | File | What it is | Tested |
 |---|---|---|
 | `zm606-3gang.yaml` | Buttons, relays and lights as normal Home Assistant entities | compiles; **not run on a switch yet** |
-| `zm606-3gang-p2p-shelly.yaml` | Controls Shelly devices directly, see below | the same logic runs on our switch |
+| `zm606-3gang-p2p.yaml` | Calls Shellys, Home Assistant or ACs directly, see below | the same logic runs on our switch |
 | `pin-finder.yaml` | For mapping other models | an almost identical version mapped the 3 gang |
 
 ## 3. First write, over serial
@@ -174,17 +174,28 @@ Disconnect everything, **breaker off**, put the switch back together, breaker on
 esphome upload zm606-3gang.yaml --device <switch address>
 ```
 
-## Bonus: straight to a Shelly, with no hub
+## Bonus: buttons that call devices directly, with no hub
 
-`zm606-3gang-p2p-shelly.yaml` makes the switch talk to Shelly Gen2+ devices directly, even when Home Assistant is down:
+With `zm606-3gang-p2p.yaml`, every button has an **action** and a **target**. You edit both on the device's page in Home Assistant, and the switch keeps them. Button 1 is the top one.
+
+| Action | Target | The light is bright when |
+|---|---|---|
+| **Shelly** (Gen2+) | `192.168.1.101/4` (address / output 1-4) | the Shelly says its output is on |
+| **Home Assistant** | `input_button.room_off, binary_sensor.room_active` (what to run, what the light follows) | the second entity is on |
+| **AC** (a CoolMaster unit) | none: pick the unit in the action list | the unit says it's on |
+
+How a Shelly button works:
 
 1. A press calls `Switch.Toggle` on the Shelly.
 2. The Shelly switches the light, and its **webhook** calls the switch back.
-3. **Only that callback changes the button's light**, so it also follows changes made from an app or another switch.
+3. **Only that callback changes the button's light**, so it also follows changes made from an app or another switch. On our network, press to light took about 90-130 ms.
 
-The switch creates its own webhooks and corrects them if its address changes. Webhooks aren't resent when they get lost, so it also compares itself with the Shellys once a minute. `http://<switch>/state` shows the state and timings.
+Shelly and AC buttons keep working when Home Assistant is down. The switch creates its own webhooks, moves them when you change the target, and corrects them if its address changes. Webhooks aren't resent when they get lost, so it also compares itself with the Shellys once a minute. A CoolMaster can't call back, so the switch asks it every 10 seconds. `http://<switch>/state` shows everything as JSON.
 
-Set your Shellys at the top of [`p2p_switch.h`](esphome/p2p_switch.h), and give them fixed addresses. It's a proof of concept: it expects Shellys without a password, and anything on your network can call the switch's `/cb/` address (which only changes the light on the button).
+- **Shelly:** give your Shellys fixed addresses. Shellys with a password aren't supported.
+- **Home Assistant:** allow it once per switch: ESPHome integration, the gear next to the device, "Allow the device to perform Home Assistant actions".
+- **AC:** add your units to the list in `p2p_button.yaml`, and set the CoolMaster address on the device's page. We tested on, off and errors against a simulated CoolMaster, and only read from a real one.
+- **Security:** anything on your network can call the switch's `/b/` address, which only changes the light on the button.
 
 ## Why it needs special handling
 

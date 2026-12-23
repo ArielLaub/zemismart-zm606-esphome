@@ -1,11 +1,11 @@
-# Zemismart ZM606, 3 gang, talking to Shelly Gen2+ devices directly: no hub, no Home Assistant.
-# Set your Shellys at the top of p2p_switch.h.
+# Zemismart ZM606, 3 gang, without a hub: each button calls a Shelly (Gen2+), Home Assistant or a CoolMaster AC directly.
+# Logic: p2p_switch.h. One button: p2p_button.yaml.
 esphome:
   name: zm606-p2p
   includes: [p2p_switch.h]
   on_boot:
     priority: -100
-    then: [{lambda: 'p2p::setup();'}]
+    then: [{lambda: 'p2p::setup({24, 26, 14});'}]
   platformio_options:
     # Uascent's published key. Needed for the first (serial) write; the tool that uses it must be patched: tools/patch_ltchiptool.py
     board_build.bkcrypt_coeffs: "4862379a8612784b85c5e25875754528"
@@ -33,6 +33,8 @@ ota:
     password: !secret ota_password
 
 api:
+  homeassistant_services: true
+  homeassistant_states: true
   reboot_timeout: 0s   # keep running without Home Assistant
   encryption:
     key: !secret api_key
@@ -43,19 +45,19 @@ interval:
   - interval: 10ms
     then: [{lambda: 'p2p::loop();'}]
 
-binary_sensor:
-  - platform: gpio
-    name: "Top button"
-    pin: {number: P7, mode: INPUT_PULLUP, inverted: true}
-    filters: [{delayed_on: 15ms}, {delayed_off: 30ms}]
-    on_press: [{lambda: 'p2p::press(0);'}]
-  - platform: gpio
-    name: "Middle button"
-    pin: {number: P10, mode: INPUT_PULLUP, inverted: true}
-    filters: [{delayed_on: 15ms}, {delayed_off: 30ms}]
-    on_press: [{lambda: 'p2p::press(1);'}]
-  - platform: gpio
-    name: "Bottom button"
-    pin: {number: P23, mode: INPUT_PULLUP, inverted: true}
-    filters: [{delayed_on: 15ms}, {delayed_off: 30ms}]
-    on_press: [{lambda: 'p2p::press(2);'}]
+text:
+  - platform: template
+    name: "CoolMaster address"   # only for AC buttons
+    entity_category: config
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: ""
+    max_length: 15
+    on_value: [{lambda: 'p2p::set_coolmaster(x);'}]
+
+# Button 1 is the top one. The action and target here are only the first values: edit them on the device's page in Home Assistant.
+packages:
+  button_1: !include {file: p2p_button.yaml, vars: {n: 1, pin: P7, action: Shelly, target: 192.168.1.101/1}}
+  button_2: !include {file: p2p_button.yaml, vars: {n: 2, pin: P10, action: Shelly, target: 192.168.1.101/2}}
+  button_3: !include {file: p2p_button.yaml, vars: {n: 3, pin: P23, action: None, target: ""}}

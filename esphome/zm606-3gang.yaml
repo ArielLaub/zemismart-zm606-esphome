@@ -1,6 +1,6 @@
 # Zemismart ZM606, 3 gang: buttons, relays and lights as normal ESPHome / Home Assistant entities.
 # Out of the box a button toggles its own relay, like the original. For a "virtual" switch (nothing wired to the relays)
-# change on_press to {switch.toggle: light_top} etc.: the light works silently and Home Assistant sees the button.
+# change on_press to {switch.toggle: light_top} etc.: the light changes between bright and dimmed without a click, and Home Assistant sees the button.
 esphome:
   name: zm606-3gang
   friendly_name: Wall switch
@@ -37,26 +37,27 @@ api:
   encryption:
     key: !secret api_key
 
-# Relay and light share one pin per gang. Driven high: relay on (and light on). Weak pull-up: only the light. Low: both off.
+# Relay and light share one pin per gang and work opposite to each other. High: relay on, light off. Low: relay off, light bright.
+# Weak pull-up: relay off, light dimmed. So "light" only matters while the relay is off; like the original, it starts bright.
 script:
   - id: apply_top
     then:
       - lambda: |-
           if (id(relay_top).state) { pinMode(24, OUTPUT); digitalWrite(24, HIGH); }
-          else if (id(light_top).state) { pinMode(24, INPUT_PULLUP); }
-          else { pinMode(24, OUTPUT); digitalWrite(24, LOW); }
+          else if (id(light_top).state) { pinMode(24, OUTPUT); digitalWrite(24, LOW); }
+          else { pinMode(24, INPUT_PULLUP); }
   - id: apply_middle
     then:
       - lambda: |-
           if (id(relay_middle).state) { pinMode(26, OUTPUT); digitalWrite(26, HIGH); }
-          else if (id(light_middle).state) { pinMode(26, INPUT_PULLUP); }
-          else { pinMode(26, OUTPUT); digitalWrite(26, LOW); }
+          else if (id(light_middle).state) { pinMode(26, OUTPUT); digitalWrite(26, LOW); }
+          else { pinMode(26, INPUT_PULLUP); }
   - id: apply_bottom
     then:
       - lambda: |-
           if (id(relay_bottom).state) { pinMode(14, OUTPUT); digitalWrite(14, HIGH); }
-          else if (id(light_bottom).state) { pinMode(14, INPUT_PULLUP); }
-          else { pinMode(14, OUTPUT); digitalWrite(14, LOW); }
+          else if (id(light_bottom).state) { pinMode(14, OUTPUT); digitalWrite(14, LOW); }
+          else { pinMode(14, INPUT_PULLUP); }
 
 switch:
   - platform: template
@@ -70,7 +71,7 @@ switch:
     id: light_top
     name: "Top light"
     optimistic: true
-    restore_mode: ALWAYS_OFF
+    restore_mode: ALWAYS_ON
     on_turn_on: [{script.execute: apply_top}]
     on_turn_off: [{script.execute: apply_top}]
   - platform: template
@@ -84,7 +85,7 @@ switch:
     id: light_middle
     name: "Middle light"
     optimistic: true
-    restore_mode: ALWAYS_OFF
+    restore_mode: ALWAYS_ON
     on_turn_on: [{script.execute: apply_middle}]
     on_turn_off: [{script.execute: apply_middle}]
   - platform: template
@@ -98,7 +99,7 @@ switch:
     id: light_bottom
     name: "Bottom light"
     optimistic: true
-    restore_mode: ALWAYS_OFF
+    restore_mode: ALWAYS_ON
     on_turn_on: [{script.execute: apply_bottom}]
     on_turn_off: [{script.execute: apply_bottom}]
 

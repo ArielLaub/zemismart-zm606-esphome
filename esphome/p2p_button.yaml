@@ -1,0 +1,59 @@
+# One button of a wall switch (used by <switch>.yaml with vars n, pin, action, target). Logic: p2p_switch.h.
+binary_sensor:
+  - platform: gpio
+    id: button_${n}
+    name: "Button ${n} pressed"
+    entity_category: diagnostic
+    pin: {number: "${pin}", mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on: 15ms}, {delayed_off: 30ms}]
+    on_press: [{script.execute: "press_${n}"}]
+  - platform: template
+    name: "Button ${n} light"   # what the wall light shows
+    lambda: 'return p2p::light(${n});'
+
+script:
+  - id: press_${n}
+    then:
+      - if:
+          condition: {lambda: 'return p2p::press(${n});'}
+          then:
+            - homeassistant.action:
+                action: !lambda 'return p2p::ha_action(${n});'
+                data: {entity_id: !lambda 'return p2p::ha_entity(${n});'}
+
+button:
+  - platform: template
+    name: "Button ${n} press"   # the same as pressing it on the wall
+    on_press: [{script.execute: "press_${n}"}]
+
+select:
+  - platform: template
+    name: "Button ${n} action"
+    entity_category: config
+    options:   # saved by position: only add new ones at the end
+      - "None"
+      - "Shelly"
+      - "Home Assistant"
+      # - "AC Bedroom (L1.001)"   # one line per CoolMaster unit, its id in parentheses
+    optimistic: true
+    restore_value: true
+    initial_option: "${action}"
+    on_value: [{lambda: 'p2p::set_action(${n}, x);'}]
+
+text:
+  - platform: template
+    name: "Button ${n} target"   # Shelly: address/output (1-4). Home Assistant: what to run, what the light follows. AC: not used
+    entity_category: config
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "${target}"
+    max_length: 120
+    on_value: [{lambda: 'p2p::set_target(${n}, x);'}]
+
+text_sensor:
+  - platform: template
+    name: "Button ${n} status"
+    entity_category: diagnostic
+    update_interval: 1s
+    lambda: 'return p2p::status_changed(${n});'
