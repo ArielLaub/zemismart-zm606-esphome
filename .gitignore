@@ -1,0 +1,9 @@
+secrets.yaml
+.esphome/
+*.bin
+*.uf2
+__pycache__/
+.venv/
+backup/
+.DS_Store
+build/

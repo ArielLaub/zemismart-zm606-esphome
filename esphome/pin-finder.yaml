@@ -1,0 +1,147 @@
+# Finds which chip pin does what on an unknown board (use it for the 1, 2 and 4 gang models).
+# Buttons: press one and see which "Pxx" turns on; History keeps the presses through a Wi-Fi drop.
+# Lights and relays: the "drive" action (Home Assistant: esphome.pin_finder_drive) sets one pin. mode 0 low, 1 high, 2 release.
+esphome:
+  name: pin-finder
+  platformio_options:
+    # Uascent's published key. Needed for the first (serial) write; the tool that uses it must be patched: tools/patch_ltchiptool.py
+    board_build.bkcrypt_coeffs: "4862379a8612784b85c5e25875754528"
+    board_build.bkota.key: "0123456789ABCDEF0123456789ABCDEF"
+    board_build.bkota.iv: "0123456789ABCDEF"
+    # Uascent's flash layout (it differs from Tuya's)
+    board_flash.app: "0x011000+0x132000"
+    board_flash.download: "0x143000+0xAE000"
+    board_flash.kvs: "0x1F1000+0x5000"          # the default lies inside the download area
+    board_flash.calibration: "0x1F6000+0x1000"  # wrong value = default MAC and bad Wi-Fi
+
+bk72xx:
+  board: generic-bk7231n-qfn32-tuya
+
+logger:
+  baud_rate: 0   # P10 is both the serial RX and the middle button
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+api:
+  actions:
+    - action: drive
+      variables: {pin: int, mode: int}
+      then:
+        - lambda: |-
+            if (mode == 2) { pinMode(pin, INPUT_PULLUP); } else { pinMode(pin, OUTPUT); digitalWrite(pin, mode ? HIGH : LOW); }
+  encryption:
+    key: !secret api_key
+
+globals:
+  - id: hist
+    type: std::string
+    restore_value: no
+
+text_sensor:
+  - platform: template
+    name: "History"
+    update_interval: 2s
+    lambda: 'return id(hist).size() > 240 ? id(hist).substr(id(hist).size() - 240) : id(hist);'
+
+binary_sensor:
+  - platform: gpio
+    name: "P0"
+    pin: {number: P0, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P0@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P1"
+    pin: {number: P1, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P1@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P6"
+    pin: {number: P6, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P6@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P7"
+    pin: {number: P7, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P7@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P8"
+    pin: {number: P8, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P8@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P9"
+    pin: {number: P9, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P9@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P10"
+    pin: {number: P10, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P10@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P11"
+    pin: {number: P11, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P11@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P14"
+    pin: {number: P14, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P14@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P15"
+    pin: {number: P15, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P15@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P16"
+    pin: {number: P16, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P16@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P17"
+    pin: {number: P17, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P17@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P20"
+    pin: {number: P20, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P20@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P21"
+    pin: {number: P21, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P21@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P22"
+    pin: {number: P22, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P22@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P23"
+    pin: {number: P23, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P23@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P24"
+    pin: {number: P24, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P24@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P26"
+    pin: {number: P26, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P26@" + std::to_string(millis()/1000) + " ";'}]
+  - platform: gpio
+    name: "P28"
+    pin: {number: P28, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on_off: 20ms}]
+    on_press: [{lambda: 'id(hist) += "P28@" + std::to_string(millis()/1000) + " ";'}]

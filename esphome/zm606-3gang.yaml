@@ -1,0 +1,120 @@
+# Zemismart ZM606, 3 gang: buttons, relays and lights as normal ESPHome / Home Assistant entities.
+# Out of the box a button toggles its own relay, like the original. For a "virtual" switch (nothing wired to the relays)
+# change on_press to {switch.toggle: light_top} etc.: the light works silently and Home Assistant sees the button.
+esphome:
+  name: zm606-3gang
+  friendly_name: Wall switch
+  on_boot:
+    priority: -100
+    then:
+      - lambda: 'pinMode(11, INPUT_PULLUP);'   # the lights only work while P11 is released
+  platformio_options:
+    # Uascent's published key. Needed for the first (serial) write; the tool that uses it must be patched: tools/patch_ltchiptool.py
+    board_build.bkcrypt_coeffs: "4862379a8612784b85c5e25875754528"
+    board_build.bkota.key: "0123456789ABCDEF0123456789ABCDEF"
+    board_build.bkota.iv: "0123456789ABCDEF"
+    # Uascent's flash layout (it differs from Tuya's)
+    board_flash.app: "0x011000+0x132000"
+    board_flash.download: "0x143000+0xAE000"
+    board_flash.kvs: "0x1F1000+0x5000"          # the default lies inside the download area
+    board_flash.calibration: "0x1F6000+0x1000"  # wrong value = default MAC and bad Wi-Fi
+
+bk72xx:
+  board: generic-bk7231n-qfn32-tuya
+
+logger:
+  baud_rate: 0   # P10 is both the serial RX and the middle button
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+api:
+  encryption:
+    key: !secret api_key
+
+# Relay and light share one pin per gang. Driven high: relay on (and light on). Weak pull-up: only the light. Low: both off.
+script:
+  - id: apply_top
+    then:
+      - lambda: |-
+          if (id(relay_top).state) { pinMode(24, OUTPUT); digitalWrite(24, HIGH); }
+          else if (id(light_top).state) { pinMode(24, INPUT_PULLUP); }
+          else { pinMode(24, OUTPUT); digitalWrite(24, LOW); }
+  - id: apply_middle
+    then:
+      - lambda: |-
+          if (id(relay_middle).state) { pinMode(26, OUTPUT); digitalWrite(26, HIGH); }
+          else if (id(light_middle).state) { pinMode(26, INPUT_PULLUP); }
+          else { pinMode(26, OUTPUT); digitalWrite(26, LOW); }
+  - id: apply_bottom
+    then:
+      - lambda: |-
+          if (id(relay_bottom).state) { pinMode(14, OUTPUT); digitalWrite(14, HIGH); }
+          else if (id(light_bottom).state) { pinMode(14, INPUT_PULLUP); }
+          else { pinMode(14, OUTPUT); digitalWrite(14, LOW); }
+
+switch:
+  - platform: template
+    id: relay_top
+    name: "Top relay"
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    on_turn_on: [{script.execute: apply_top}]
+    on_turn_off: [{script.execute: apply_top}]
+  - platform: template
+    id: light_top
+    name: "Top light"
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    on_turn_on: [{script.execute: apply_top}]
+    on_turn_off: [{script.execute: apply_top}]
+  - platform: template
+    id: relay_middle
+    name: "Middle relay"
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    on_turn_on: [{script.execute: apply_middle}]
+    on_turn_off: [{script.execute: apply_middle}]
+  - platform: template
+    id: light_middle
+    name: "Middle light"
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    on_turn_on: [{script.execute: apply_middle}]
+    on_turn_off: [{script.execute: apply_middle}]
+  - platform: template
+    id: relay_bottom
+    name: "Bottom relay"
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    on_turn_on: [{script.execute: apply_bottom}]
+    on_turn_off: [{script.execute: apply_bottom}]
+  - platform: template
+    id: light_bottom
+    name: "Bottom light"
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    on_turn_on: [{script.execute: apply_bottom}]
+    on_turn_off: [{script.execute: apply_bottom}]
+
+binary_sensor:
+  - platform: gpio
+    name: "Top button"
+    pin: {number: P7, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on: 15ms}, {delayed_off: 30ms}]
+    on_press: [{switch.toggle: relay_top}]
+  - platform: gpio
+    name: "Middle button"
+    pin: {number: P10, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on: 15ms}, {delayed_off: 30ms}]
+    on_press: [{switch.toggle: relay_middle}]
+  - platform: gpio
+    name: "Bottom button"
+    pin: {number: P23, mode: INPUT_PULLUP, inverted: true}
+    filters: [{delayed_on: 15ms}, {delayed_off: 30ms}]
+    on_press: [{switch.toggle: relay_bottom}]

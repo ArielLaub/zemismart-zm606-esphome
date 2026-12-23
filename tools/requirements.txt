@@ -1,0 +1,3 @@
+ltchiptool==4.15.0
+bk7231tools==2.1.2
+pyserial
