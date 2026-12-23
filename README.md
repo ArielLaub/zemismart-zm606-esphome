@@ -182,14 +182,17 @@ With `zm606-3gang-p2p.yaml`, every button has an **action** and a **target**. Yo
 |---|---|---|
 | **Shelly** (Gen2+) | `192.168.1.101/4` (address / output 1-4) | the Shelly says its output is on |
 | **Home Assistant** | `input_button.room_off, binary_sensor.room_active` (what to run, what the light follows) | the second entity is on |
-| **AC** (a CoolMaster unit) | `192.168.1.110/L1.001` (CoolMaster address / unit) | the unit says it's on |
+| **AC** (a CoolMaster unit) | `192.168.1.110/L1.001` (CoolMaster address / unit), optionally `, climate.bedroom` | the unit is on |
+
+A **double click** and a **long press** (0.6 s) each have their own action and target, written the same way. The light only follows the single click. They cost a little time, and only on buttons that use them: with a double click set, a single click waits 0.35 s for a second one; with a long press set, it runs when you let go. We tested this timing in simulation, not yet by hand on a wall switch.
 
 Each button also gets, in Home Assistant:
 
 - **relay**: a switch for the relay inside, off at startup and not tied to the button. The button's light is dark while it's on.
 - **light**: what the light on the wall does: `On`, `Dimmed`, or `Off` while the relay is on.
 - **status**: what the button controls, or what's wrong.
-- **press**: the same as pressing it on the wall.
+- **press**: the same as a click on the wall. Two quick ones are a double click. There is also a **long press** button, disabled by default.
+- **round trip**: milliseconds from the press until the Shelly called back (for an AC, until the CoolMaster accepted the command).
 
 How a Shelly button works:
 
@@ -197,12 +200,24 @@ How a Shelly button works:
 2. The Shelly switches the light, and its **webhook** calls the switch back.
 3. **Only that callback changes the button's light**, so it also follows changes made from an app or another switch. On our network, press to light took about 90-130 ms.
 
-Shelly and AC buttons keep working when Home Assistant is down. The switch creates its own webhooks, moves them when you change the target, and corrects them if its address changes. Webhooks aren't resent when they get lost, so it also compares itself with the Shellys once a minute. A CoolMaster can't call back, so the switch asks it every 10 seconds. `http://<switch>/state` shows everything as JSON.
+Shelly and AC buttons keep working when Home Assistant is down. The switch creates its own webhooks, moves them when you change the target, and corrects them if its address changes. Webhooks aren't resent when they get lost, so it also compares itself with the Shellys once a minute. `http://<switch>/state` shows everything as JSON.
+
+### Callbacks clean up after themselves
+
+A Shelly holds at most 20 webhooks, so old ones shouldn't pile up. Whenever a switch adds, changes or removes its webhooks on a Shelly, it also looks at the ones other switches left there:
+
+- It asks each of those switches `GET /uses`, which lists the Shelly outputs its buttons use, and removes webhooks that are no longer used.
+- If a switch doesn't answer for 2 minutes, its webhooks are removed. If it was only off, it adds them again when it's back.
+- If a Shelly calls about a button that no longer uses it, the switch ignores the call and cleans up on that Shelly.
+- Only webhooks that match the switches' own name and address pattern are touched.
+
+### Notes
+
 
 - **Shelly:** give your Shellys fixed addresses. Shellys with a password aren't supported.
 - **Home Assistant:** allow it once per switch: ESPHome integration, the gear next to the device, "Allow the device to perform Home Assistant actions".
-- **AC:** it uses the CoolMaster's plain TCP port, 10102; its `ls` command lists the units. We tested on, off and errors against a simulated CoolMaster, and only read from a real one.
-- **Security:** anything on your network can call the switch's `/b/` address, which only changes the light on the button.
+- **AC:** it uses the CoolMaster's plain TCP port, 10102; its `ls` command lists the units. There is no regular polling: the light changes as soon as the command is accepted, and a check 3 seconds later corrects it if needed. A CoolMaster can't report changes made elsewhere, so for those add the unit's `climate` entity to the target and Home Assistant will pass them on. We tested this against a simulated CoolMaster and Home Assistant, and only read from a real CoolMaster.
+- **Security:** anything on your network can call the switch's `/b/` address, which only accepts calls from the Shelly that button uses and only changes its light.
 
 ## Why it needs special handling
 

@@ -6,22 +6,31 @@ binary_sensor:
     entity_category: diagnostic
     pin: {number: "${pin}", mode: INPUT_PULLUP, inverted: true}
     filters: [{delayed_on: 15ms}, {delayed_off: 30ms}]
-    on_press: [{script.execute: "press_${n}"}]
+
+interval:   # click, double click or long press
+  - interval: 10ms
+    then: [{lambda: 'int s = p2p::gesture(${n}, id(button_${n}).state); if (s >= 0) id(run_${n}).execute(s);'}]
 
 script:
-  - id: press_${n}
+  - id: run_${n}
+    mode: queued
+    parameters: {slot: int}
     then:
       - if:
-          condition: {lambda: 'return p2p::press(${n});'}
+          condition: {lambda: 'return p2p::press(slot + 1);'}
           then:
             - homeassistant.action:
-                action: !lambda 'return p2p::ha_action(${n});'
-                data: {entity_id: !lambda 'return p2p::ha_entity(${n});'}
+                action: !lambda 'return p2p::ha_action(slot + 1);'
+                data: {entity_id: !lambda 'return p2p::ha_entity(slot + 1);'}
 
 button:
   - platform: template
-    name: "Button ${n} press"   # the same as pressing it on the wall
-    on_press: [{script.execute: "press_${n}"}]
+    name: "Button ${n} press"   # the same as a click on the wall; two quick ones are a double click
+    on_press: [{lambda: 'p2p::tap(${n});'}]
+  - platform: template
+    name: "Button ${n} long press"
+    disabled_by_default: true
+    on_press: [{lambda: 'id(run_${n}).execute(${n} - 1 + 2 * p2p::MAX);'}]
 
 switch:
   - platform: template
@@ -44,10 +53,26 @@ select:
     restore_value: true
     initial_option: "${action}"
     on_value: [{lambda: 'p2p::set_action(${n}, x);'}]
+  - platform: template
+    name: "Button ${n} double action"
+    entity_category: config
+    options: ["None", "Shelly", "Home Assistant", "AC"]
+    optimistic: true
+    restore_value: true
+    initial_option: "None"
+    on_value: [{lambda: 'p2p::set_action(${n} + p2p::MAX, x);'}]
+  - platform: template
+    name: "Button ${n} long action"
+    entity_category: config
+    options: ["None", "Shelly", "Home Assistant", "AC"]
+    optimistic: true
+    restore_value: true
+    initial_option: "None"
+    on_value: [{lambda: 'p2p::set_action(${n} + 2 * p2p::MAX, x);'}]
 
 text:
   - platform: template
-    name: "Button ${n} target"   # Shelly: address/output (1-4). AC: CoolMaster address/unit. Home Assistant: what to run, what the light follows
+    name: "Button ${n} target"   # Shelly: address/output (1-4). AC: CoolMaster address/unit, optional climate entity. Home Assistant: what to run, what the light follows
     entity_category: config
     mode: text
     optimistic: true
@@ -55,6 +80,22 @@ text:
     initial_value: "${target}"
     max_length: 120
     on_value: [{lambda: 'p2p::set_target(${n}, x);'}]
+  - platform: template
+    name: "Button ${n} double target"   # written the same way; the light doesn't follow it
+    entity_category: config
+    mode: text
+    optimistic: true
+    restore_value: true
+    max_length: 120
+    on_value: [{lambda: 'p2p::set_target(${n} + p2p::MAX, x);'}]
+  - platform: template
+    name: "Button ${n} long target"
+    entity_category: config
+    mode: text
+    optimistic: true
+    restore_value: true
+    max_length: 120
+    on_value: [{lambda: 'p2p::set_target(${n} + 2 * p2p::MAX, x);'}]
 
 text_sensor:
   - platform: template
@@ -66,3 +107,15 @@ text_sensor:
     entity_category: diagnostic
     update_interval: 1s
     lambda: 'return p2p::status_changed(${n});'
+
+sensor:
+  - platform: template
+    name: "Button ${n} round trip"   # from the press until the Shelly called back (AC: until the CoolMaster accepted it)
+    entity_category: diagnostic
+    unit_of_measurement: ms
+    device_class: duration
+    state_class: measurement
+    accuracy_decimals: 0
+    force_update: true
+    update_interval: 100ms
+    lambda: 'return p2p::round_trip_changed(${n});'
