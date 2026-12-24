@@ -1,17 +1,20 @@
 // Wall switch without a hub. Button 1 is the top one. Each button has an action and a target, set from Home Assistant (p2p_button.yaml):
-//   Shelly          192.168.1.101/4    output 1-4. The switch calls the Shelly; the Shelly calls back (/b/<button>/<0|1>) and only that changes the light.
+//   Shelly          192.168.1.101/4     output 1-4. The switch calls the Shelly; the Shelly calls back (/b/<button>/<0|1>) and only that changes the light.
 //   Home Assistant  input_button.x, binary_sensor.y   runs the first (automation, script, scene, button, input_button, input_boolean, switch or light) over the
 //                                       ESPHome connection; the light follows the second (optional).
 //   AC              192.168.1.110/L1.001   CoolMaster address / unit, over its TCP port 10102. The switch asks it only at startup and after a press; it can't call back,
-//                                       so for changes made elsewhere add its Home Assistant entity: 192.168.1.110/L1.001, climate.x
+//                                       so for changes made elsewhere add its Home Assistant entity: 192.168.1.110/L1.001, climate.bedroom
 // A double click and a long press each have their own action and target; the light only follows the single click.
 // Only a button that has a double click waits (350 ms) for a second one, and only one that has a long press (600 ms) runs its click on release.
 // Cleanup: whenever a switch adds, changes or removes its callbacks on a Shelly, it also checks everyone else's there. It asks each switch
 // (GET /uses) and removes a callback only if the unit it points to answers that it doesn't use it. No answer, or anything else there: not ours to touch.
+// UDP instead of callbacks: with rpc_udp.dst_addr = GROUP:GROUP_PORT (Sys.SetConfig, then restart the Shelly) a Shelly sends its changes once, to all switches.
+// The switch then uses no webhooks there. If nothing arrives for 200 s (a Shelly reports its energy every minute), it goes back to webhooks.
 #pragma once
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WiFiClient.h>
+#include <lwip/sockets.h>
 #include <FreeRTOS.h>
 #include <queue.h>
 #include <task.h>
@@ -22,10 +25,13 @@
 
 namespace p2p {
 enum Type : int8_t { NONE, SHELLY, HA, AC, BAD };        
-enum Status : int8_t { S_NONE, S_BAD, S_WAIT, S_OK, S_SHELLY, S_COOL, S_UNIT, S_HA };
-static const char *const STATUS[] = {"Not set", "Check target", "Connecting", "OK", "Shelly not reachable", "CoolMaster not reachable", "AC unit not found", "Waiting for Home Assistant"};
+enum Status : int8_t { S_NONE, S_BAD, S_WAIT, S_OK, S_SHELLY, S_COOL, S_UNIT, S_HA, S_FULL };
+static const char *const STATUS[] = {"Not set", "Check target", "Connecting", "OK", "Shelly not reachable", "CoolMaster not reachable", "AC unit not found", "Waiting for Home Assistant", "Shelly full (20 webhooks)"};
 static const int MAX = 4, SLOTS = 3 * MAX,               // slot = button - 1; + MAX for its double click, + 2 * MAX for its long press
                   ENABLE_PIN = 11;               // lights work only while the enable pin is released (pull-up)
+static const char *const GROUP = "239.255.76.1";
+static const int GROUP_PORT = 4676;
+static const uint32_t QUIET = 200000;
 struct Target { int8_t type; char ip[16]; int ch; char unit[12]; };
 
 static int count = 0, led[MAX];
@@ -36,8 +42,11 @@ static Sweep sweeps[6] = {};
 static volatile uint32_t cleaned = 0;                    // callbacks removed since startup
 static volatile uint16_t gen[SLOTS];                      // counts edits: results for an older target are dropped
 static volatile int8_t want[MAX] = {-1, -1, -1, -1}, status[SLOTS];   // want: last reported value, -1 = unknown
-static volatile uint32_t pressed_at[MAX], round_trip[MAX], trips[MAX], callbacks[MAX], errors[MAX], next_check[MAX];
+static volatile uint32_t pressed_at[MAX], round_trip[MAX], trips[MAX], callbacks[MAX], errors[MAX], next_check[MAX], verify_at[MAX];   // verify_at: when to look at the light because no callback came
 static volatile uint8_t settle[MAX];                     // AC looks still to come after a press: 2 = the first, 1 = one more because it differed
+static volatile uint32_t udp_conf[MAX], udp_heard[MAX], udp_msgs[MAX], missed[MAX];   // since when the Shelly is set to UDP; last message; count; changes only found by asking
+static volatile bool udp_on[MAX];
+static volatile uint32_t last_ms, last_trips;   // the round trip of the last press, any button
 static QueueHandle_t q;
 // Main loop only:
 static std::string action_s[SLOTS], target_s[SLOTS], run_s[SLOTS], follow_s[SLOTS], subscribed[MAX];
@@ -51,7 +60,7 @@ static void report(int i, bool on) {
   want[i] = on;
   if (!pressed_at[i]) return;
   uint32_t ms = millis() - pressed_at[i]; pressed_at[i] = 0;
-  if (ms < 10000) { round_trip[i] = ms; trips[i]++; }      // longer: that answer was lost, this is another change
+  if (ms < 10000) { round_trip[i] = last_ms = ms; trips[i]++; last_trips++; }      // longer: that answer was lost, this is another change
 }
 
 // One HTTP request. Returns the body ("" on failure or if it is incomplete).
@@ -86,7 +95,10 @@ static bool shelly_state(int i, const Target &g, uint16_t v) {
   uint32_t before = callbacks[i];
   String b = rpc(g.ip, "Switch.GetStatus", "{\"id\":" + String(g.ch) + "}");
   if (b.indexOf("\"output\":") < 0) return false;
-  if (callbacks[i] == before && gen[i] == v) want[i] = b.indexOf("\"output\":true") >= 0;   // a newer callback wins
+  int8_t now = b.indexOf("\"output\":true") >= 0;
+  if (callbacks[i] != before || gen[i] != v) return true;                  // a newer callback wins
+  if (want[i] >= 0 && want[i] != now) missed[i]++;
+  want[i] = now;
   return true;
 }
 static void read_label(int i, const Target &g, uint16_t v) {
@@ -129,28 +141,34 @@ static bool next_hook(const String &list, int &pos, Hook &h) {
   return false;
 }
 
-static bool ensure_hooks(int i, const Target &g) {
+// Both callbacks of a button, or neither. Returns S_OK, S_SHELLY (no answer) or S_FULL (a Shelly holds 20 webhooks).
+static Status ensure_hooks(int i, const Target &g) {
   String list = rpc(g.ip, "Webhook.List", "{}");
-  if (list.indexOf("\"hooks\"") < 0) return false;
-  bool ok = true, wrote = false;
-  for (int on = 0; ok && on < 2; on++) {
-    String name = hook_name(i, on), url = "http://" + String(reg_ip) + "/b/" + String(i + 1) + "/" + String(on);
-    String body = "\"cid\":" + String(g.ch) + ",\"enable\":true,\"event\":\"" + (on ? "switch.on" : "switch.off") + "\",\"name\":\"" + name + "\",\"urls\":[\"" + url + "\"]}";
-    Hook h; int pos = 0; bool found = false;
-    while (!found && next_hook(list, pos, h)) found = h.name == name;
-    if (found && h.url == url && h.cid == g.ch) continue;                                          // already right: no write
-    wrote = true;
-    ok = (found ? rpc(g.ip, "Webhook.Update", "{\"id\":" + String(h.id) + "," + body) : rpc(g.ip, "Webhook.Create", "{" + body)) != "";
+  if (list.indexOf("\"hooks\"") < 0) return S_SHELLY;
+  int total = 0; for (int p = list.indexOf("\"hooks\""); (p = list.indexOf("{\"id\":", p + 1)) >= 0;) total++;
+  Hook have[2]; bool found[2] = {}, right[2] = {};
+  for (int on = 0; on < 2; on++) {
+    int pos = 0; String name = hook_name(i, on);
+    while (!found[on] && next_hook(list, pos, have[on])) found[on] = have[on].name == name;
+    right[on] = found[on] && have[on].cid == g.ch && have[on].url == "http://" + String(reg_ip) + "/b/" + String(i + 1) + "/" + String(on);
   }
-  if (wrote) queue_sweep(g.ip);
-  return ok;
+  if (right[0] && right[1]) return S_OK;                                                           // no write
+  bool ok = true, full = total + !found[0] + !found[1] > 20;
+  for (int on = 0; ok && on < 2; on++) {
+    if (full) { if (found[on]) rpc(g.ip, "Webhook.Delete", "{\"id\":" + String(have[on].id) + "}"); continue; }
+    if (right[on]) continue;
+    String body = "\"cid\":" + String(g.ch) + ",\"enable\":true,\"event\":\"" + (on ? "switch.on" : "switch.off") + "\",\"name\":\"" + hook_name(i, on) + "\",\"urls\":[\"http://" + String(reg_ip) + "/b/" + String(i + 1) + "/" + String(on) + "\"]}";
+    ok = (found[on] ? rpc(g.ip, "Webhook.Update", "{\"id\":" + String(have[on].id) + "," + body) : rpc(g.ip, "Webhook.Create", "{" + body)) != "";
+  }
+  queue_sweep(g.ip);                                                                               // may free some for the next try
+  return full ? S_FULL : ok ? S_OK : S_SHELLY;
 }
 
 // Does the switch at h.ip still use this callback? 1 yes, 0 no, -1 unknown: no answer, or not a switch like this one
 static int in_use(const char *shelly, const Hook &h, String &peer, String &answer) {
   if (!strcmp(h.ip, reg_ip)) {
     if (h.n > count) return 0;
-    Target g = target(h.n - 1); return g.type == SHELLY && !strcmp(g.ip, shelly) && h.name == hook_name(h.n - 1, h.on);
+    Target g = target(h.n - 1); return g.type == SHELLY && !udp_on[h.n - 1] && !strcmp(g.ip, shelly) && h.name == hook_name(h.n - 1, h.on);
   }
   if (peer != h.ip) { peer = h.ip; answer = http(h.ip, "GET /uses HTTP/1.1\r\nHost: " + peer + "\r\nConnection: close\r\n\r\n", 1); }   // asked once for all its callbacks in a row
   if (!answer.startsWith("{\"switch\":\"") || answer.indexOf("\",\"uses\":[") < 0 || !answer.endsWith("]}")) return -1;
@@ -232,12 +250,25 @@ static void do_press(int slot) {
     if (!ok) next_check[i] = millis();                                         // shows why in the status
     else { report(i, !s); settle[i] = 2; next_check[i] = millis() + 3000; }     // assume it worked, look after 3 s
   }
+  if (ok && !extra && g.type == SHELLY) verify_at[i] = (millis() + 800) | 1;
   if (!ok) { errors[i]++; if (!extra) pressed_at[i] = 0; }
 }
 
-// Presses first; otherwise one button's check at a time: AC only at startup and 3 s after a press, Shelly once a minute (its callbacks have no retries).
+// S_OK: this Shelly reports over UDP. S_WAIT: it needs webhooks.
+static Status use_udp(int i, const Target &g, uint16_t v) {
+  String c = rpc(g.ip, "Sys.GetConfig", "{}"); if (c == "") return S_SHELLY;
+  if (gen[i] != v) return S_OK;                                              // edited meanwhile: checked again at once
+  uint32_t now = millis() | 1;
+  if (c.indexOf("\"" + String(GROUP) + ":" + String(GROUP_PORT) + "\"") < 0) udp_conf[i] = 0; else if (!udp_conf[i]) udp_conf[i] = now;
+  uint32_t h = udp_heard[i];
+  bool on = udp_conf[i] && ((h && millis() - h < QUIET) || now - udp_conf[i] < QUIET);
+  if (on != udp_on[i]) { udp_on[i] = on; if (on) queue_sweep(g.ip); }        // our webhooks there are not needed any more
+  return on ? S_OK : S_WAIT;
+}
+
+// Presses first; otherwise one button's check at a time: AC only at startup and 3 s after a press, Shelly every 10 s (neither UDP nor its callbacks have retries).
 static void worker(void *) {
-  static uint8_t fails[MAX] = {}; static uint16_t seen[MAX] = {};
+  static uint8_t fails[MAX] = {}, quick[MAX] = {}; static uint16_t seen[MAX] = {};
   for (;;) {
     int8_t b;
     if (xQueueReceive(q, &b, pdMS_TO_TICKS(100)) == pdTRUE) { do_press(b); continue; }
@@ -246,22 +277,33 @@ static void worker(void *) {
     char me[16]; snprintf(me, sizeof me, "%u.%u.%u.%u", a[0], a[1], a[2], a[3]);
     if (strcmp(me, reg_ip)) { strcpy(reg_ip, me); for (int i = 0; i < count; i++) next_check[i] = millis(); }
     bool busy = false;
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; i < count && !busy; i++) {
+      if (!verify_at[i] || (int32_t) (millis() - verify_at[i]) < 0) continue;
+      verify_at[i] = 0; if (!pressed_at[i]) continue;                          // the callback came
+      uint16_t v = gen[i]; Target g = target(i);
+      if (g.type == SHELLY) { busy = true; if (shelly_state(i, g, v)) pressed_at[i] = 0; }
+    }
+    for (int i = 0; i < count && !busy; i++) {
       if ((int32_t) (millis() - next_check[i]) < 0) continue;
       uint16_t v = gen[i]; Target g = target(i); uint32_t wait = 60000;
-      if (seen[i] != v) { seen[i] = v; fails[i] = 0; }                         // edited: forget the old target's failures
+      if (seen[i] != v) { seen[i] = v; fails[i] = 0; quick[i] = 5; }                         // edited: forget the old target's failures
       next_check[i] = millis() + wait;                                         // an edit meanwhile overrides it
       if (g.type == SHELLY) {
-        bool ok = ensure_hooks(i, g) && shelly_state(i, g, v);
-        if (ok) read_label(i, g, v);
-        if (gen[i] == v) status[i] = ok ? S_OK : S_SHELLY;
+        // every 10 s only the light, so a lost UDP message or callback is put right; once a minute the whole check
+        if (status[i] == S_OK && seen[i] == v && quick[i] < 5 && shelly_state(i, g, v)) { quick[i]++; if (gen[i] == v) next_check[i] = millis() + 10000; busy = true; break; }
+        quick[i] = 0;
+        Status h = use_udp(i, g, v); if (h == S_WAIT) h = ensure_hooks(i, g);
+        if (h != S_SHELLY && !shelly_state(i, g, v)) h = S_SHELLY;    // full: the light is still read
+        bool ok = h == S_OK; if (ok) read_label(i, g, v);
+        if (gen[i] == v) status[i] = h;
         fails[i] = ok ? 0 : fails[i] < 4 ? fails[i] + 1 : 4;
-        if (!ok) wait = fails[i] < 4 ? 2500u << fails[i] : 60000;              // 5, 10, 20 s, then once a minute
+        wait = ok ? 10000 : fails[i] < 4 ? 2500u << fails[i] : 60000;           // failed: 5, 10, 20 s, then once a minute
       } else if (g.type == AC) {
         ac_check(i, g, v);
         if (gen[i] == v && status[i] != S_OK) { fails[i] = fails[i] < 4 ? fails[i] + 1 : 4; wait = fails[i] < 4 ? 2500u << fails[i] : 60000; }
         else { fails[i] = 0; wait = settle[i] ? 7000 : 0x40000000; }                // then not again (12 days)
       }
+      if (wait <= 60000 && status[i] != S_OK && millis() < 180000 && wait > 3000) wait = 3000;   // just started: the network may still be settling
       if (gen[i] == v) next_check[i] = millis() + wait;
       busy = true; break;
     }
@@ -310,7 +352,7 @@ static void apply(int i) {
   if (o.type == n.type && !strcmp(o.ip, n.ip) && o.ch == n.ch && !strcmp(o.unit, n.unit) && n.type != HA) return;
   taskENTER_CRITICAL();
   T[i] = n; gen[i]++;
-  if (i < MAX) { label[i][0] = 0; want[i] = -1; settle[i] = 0; pressed_at[i] = 0; next_check[i] = millis(); }
+  if (i < MAX) { label[i][0] = 0; want[i] = -1; settle[i] = 0; pressed_at[i] = 0; verify_at[i] = 0; udp_on[i] = false; udp_conf[i] = udp_heard[i] = 0; next_check[i] = millis(); }
   status[i] = n.type == NONE ? S_NONE : n.type == BAD ? S_BAD : S_WAIT;
   taskEXIT_CRITICAL();
   if (i < MAX && o.type == SHELLY && (n.type != SHELLY || strcmp(o.ip, n.ip))) queue_sweep(o.ip);   // the previous Shelly still has our callbacks
@@ -350,6 +392,11 @@ inline esphome::optional<std::string> light_changed(int n) {
   last[n - 1] = v; return std::string(LIGHT[v]);
 }
 // Press to answer in ms, once per press.
+inline esphome::optional<float> last_round_trip() {
+  static uint32_t seen = 0; uint32_t v = last_trips;
+  if (v == seen) return {};
+  seen = v; return (float) last_ms;
+}
 inline esphome::optional<float> round_trip_changed(int n) {
   static uint32_t last[MAX] = {}; uint32_t v = trips[n - 1];
   if (v == last[n - 1]) return {};
@@ -379,6 +426,7 @@ inline esphome::optional<std::string> status_changed(int n) {
 inline bool press(int n) {
   int8_t i = n - 1, t = target(i).type;
   if (t == HA && !ha_ready()) { errors[i % MAX]++; return false; }
+  if (i < MAX && t == SHELLY && pressed_at[i] && millis() - pressed_at[i] > 700) missed[i]++;   // the last press was never answered
   if (i < MAX && t > NONE && t < BAD) pressed_at[i] = millis() | 1;
   if (t == HA) return true;
   if (t == SHELLY || t == AC) { xQueueSend(q, &i, 0); }
@@ -395,14 +443,14 @@ class Handler : public AsyncWebHandler {
       String s = "{\"ip\":\"" + String(reg_ip) + "\",\"uptime\":" + String((unsigned) (millis() / 1000)) + ",\"cleaned\":" + String((unsigned) cleaned) + ",\"buttons\":[";
       for (int i = 0; i < count; i++) {
         Target g = target(i); String at = g.type == SHELLY ? String(g.ip) + "/" + String(g.ch + 1) : g.type == AC ? String(g.ip) + "/" + g.unit : g.type == HA ? String(ha_entity(i + 1).c_str()) : String("");
-        s += String(i ? "," : "") + "{\"button\":" + String(i + 1) + ",\"type\":\"" + TYPE[g.type] + "\",\"target\":\"" + at + "\",\"status\":\"" + status_text(i + 1).c_str() + "\",\"on\":" + String(want[i]) + ",\"relay\":" + String(relay[i] ? 1 : 0) + ",\"light\":\"" + LIGHT[light(i)] + "\"" + ",\"callbacks\":" + String((unsigned) callbacks[i]) + ",\"press_to_light_ms\":" + String((unsigned) round_trip[i]) + ",\"errors\":" + String((unsigned) errors[i]) + "}";
+        s += String(i ? "," : "") + "{\"button\":" + String(i + 1) + ",\"type\":\"" + TYPE[g.type] + "\",\"target\":\"" + at + "\",\"status\":\"" + status_text(i + 1).c_str() + "\",\"on\":" + String(want[i]) + ",\"relay\":" + String(relay[i] ? 1 : 0) + ",\"light\":\"" + LIGHT[light(i)] + "\"" + ",\"callbacks\":" + String((unsigned) callbacks[i]) + ",\"press_to_light_ms\":" + String((unsigned) round_trip[i]) + ",\"via\":\"" + (g.type != SHELLY ? "" : udp_on[i] ? "udp" : "webhook") + "\",\"udp\":" + String((unsigned) udp_msgs[i]) + ",\"missed\":" + String((unsigned) missed[i]) + ",\"errors\":" + String((unsigned) errors[i]) + "}";
       }
       r->send(200, "application/json", s + "]}"); return;
     }
     if (u == "/uses") {                                                        // for other switches: which Shelly each button uses
       String s = "{\"switch\":\"" + String(esphome::App.get_name().c_str()) + "\",\"uses\":["; bool any = false;
       for (int i = 0; i < count; i++) {
-        Target g = target(i); if (g.type != SHELLY) continue;
+        Target g = target(i); if (g.type != SHELLY || udp_on[i]) continue;
         s += String(any ? "," : "") + "{\"button\":" + String(i + 1) + ",\"shelly\":\"" + g.ip + "\",\"output\":" + String(g.ch + 1) + "}"; any = true;
       }
       r->send(200, "application/json", s + "]}"); return;
@@ -411,7 +459,8 @@ class Handler : public AsyncWebHandler {
     if (i < 0 || i >= count || v < 0 || v > 1) { r->send(400, "text/plain", "bad"); return; }
     Target g = target(i); IPAddress a = r->client()->remoteIP(); char from[16]; snprintf(from, sizeof from, "%u.%u.%u.%u", a[0], a[1], a[2], a[3]);
     if (g.type != SHELLY || strcmp(g.ip, from)) { queue_sweep(from); r->send(409, "text/plain", "not used"); return; }   // a leftover callback: ignore it and clean up there
-    callbacks[i]++; report(i, v); r->send(200, "text/plain", "ok");
+    if (!udp_on[i]) { callbacks[i]++; report(i, v); }
+    r->send(200, "text/plain", "ok");
   }
 };
 
@@ -437,9 +486,65 @@ inline void setup(std::initializer_list<int> leds) {
   xTaskCreate(worker, "p2p", 6144 / sizeof(StackType_t), nullptr, 3, nullptr);
 }
 
+// ---- UDP (main loop) ----
+// The "output" of "switch:<ch>" in a NotifyStatus: 1, 0, or -1 when it isn't in there.
+inline int udp_output(const char *s, int ch) {
+  char key[16]; snprintf(key, sizeof key, "\"switch:%d\":{", ch);
+  const char *p = strstr(s, key); if (!p) return -1;
+  p += strlen(key); int depth = 1;
+  for (; *p && depth; p++) {
+    if (*p == '{') depth++;
+    else if (*p == '}') depth--;
+    else if (*p == '"') {
+      if (depth == 1 && !strncmp(p, "\"output\":", 9)) return !strncmp(p + 9, "true", 4) ? 1 : !strncmp(p + 9, "false", 5) ? 0 : -1;
+      for (p++; *p && *p != '"'; p++) if (*p == '\\' && p[1]) p++;
+      if (!*p) break;
+    }
+  }
+  return -1;
+}
+// ---- UDP parse end ----
+static void udp_loop() {
+  static int fd = -1; static uint32_t last = 0; static char buf[1500];
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (fd >= 0 && millis() - last > 90000) { lwip_close(fd); fd = -1; }       // silent: join the group again
+  if (fd < 0) {
+    if (last && millis() - last < 5000) return;
+    last = millis() | 1; fd = lwip_socket(AF_INET, SOCK_DGRAM, 0); if (fd < 0) return;
+    int yes = 1; lwip_setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+    sockaddr_in a = {}; a.sin_family = AF_INET; a.sin_port = lwip_htons(GROUP_PORT); a.sin_addr.s_addr = 0;
+    ip_mreq m = {}; m.imr_multiaddr.s_addr = ipaddr_addr(GROUP); m.imr_interface.s_addr = 0;
+    if (lwip_bind(fd, (sockaddr *) &a, sizeof a) < 0 || lwip_setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m) < 0) { lwip_close(fd); fd = -1; return; }
+  }
+  for (int k = 0; k < 8; k++) {
+    sockaddr_in f = {}; socklen_t fl = sizeof f; int n = lwip_recvfrom(fd, buf, sizeof buf - 1, MSG_DONTWAIT, (sockaddr *) &f, &fl);
+    if (n <= 0) return;
+    buf[n] = 0; last = millis() | 1;
+    uint32_t ip = lwip_ntohl(f.sin_addr.s_addr); char from[16]; snprintf(from, sizeof from, "%u.%u.%u.%u", (unsigned) (ip >> 24), (unsigned) (ip >> 16 & 255), (unsigned) (ip >> 8 & 255), (unsigned) (ip & 255));
+    if (!strstr(buf, "\"method\":\"NotifyStatus\"")) continue;
+    for (int i = 0; i < count; i++) {
+      Target g = target(i); if (g.type != SHELLY || strcmp(g.ip, from)) continue;
+      udp_heard[i] = last; udp_msgs[i]++;
+      int v = udp_output(buf, g.ch); if (v >= 0 && udp_on[i]) { callbacks[i]++; report(i, v); }
+    }
+  }
+}
+
+// ---- CPU load ----
+// A lowest-priority task runs for 0.3 s; the time it doesn't get is what everything else used.
+static volatile float cpu_load = NAN;
+static void cpu_task(void *) {
+  uint32_t t0 = micros(), last = t0, busy = 0, now;
+  do { now = micros(); uint32_t d = now - last; if (d > 40) busy += d; last = now; } while (now - t0 < 300000);
+  cpu_load = 100.0f * busy / (now - t0); vTaskDelete(nullptr);
+}
+// The result of the previous measurement, and starts the next one.
+inline float cpu() { float v = cpu_load; xTaskCreate(cpu_task, "cpu", 1536 / sizeof(StackType_t), nullptr, 1, nullptr); return v; }
+
 // Light and relay share a pin and work opposite to each other: low = light on, relay off. High = light off, but the relay clicks,
 // so a light that is off gets the weak pull-up instead: silent, but only dimmed. Driving the enable pin high when all are off was tried and removed: the lights stayed off afterwards.
 inline void loop() {
+  udp_loop();
   static int8_t shown[MAX] = {-1, -1, -1, -1};
   for (int i = 0; i < SLOTS; i++) {
     if (!edited[i] || millis() - edited[i] < 400) continue;                    // type and target often change together

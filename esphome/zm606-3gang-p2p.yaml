@@ -50,6 +50,7 @@ interval:
 
 # Button 1 is the top one. The action and target here are only the first values: edit them on the device's page in Home Assistant.
 packages:
+  chip: !include p2p_chip.yaml   # temperature, memory, CPU load, Wi-Fi...; optional
   button_1: !include {file: p2p_button.yaml, vars: {n: 1, pin: P7, action: Shelly, target: 192.168.1.101/1}}
   button_2: !include {file: p2p_button.yaml, vars: {n: 2, pin: P10, action: Shelly, target: 192.168.1.101/2}}
   button_3: !include {file: p2p_button.yaml, vars: {n: 3, pin: P23, action: None, target: ""}}

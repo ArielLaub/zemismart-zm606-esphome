@@ -10,10 +10,10 @@ The [Zemismart ZM606](https://www.zemismart.com/products/zm606) is a push-button
 |---|---|---|
 | **3 gang** | done, see below | ESPHome runs on a real unit in a wall; Wi-Fi updates work |
 | 1 gang | not mapped yet | planned |
-| 2 gang | not mapped yet | planned |
-| 4 gang | not mapped yet | planned |
+| **2 gang** | done, see below | ESPHome runs on a real unit in a wall |
+| 4 gang | not mapped yet | the pin finder runs on one; map coming |
 
-This comes from **one 3-gang unit**. Yours may have a different board or firmware, so make the backup, and compare the numbers below before you write anything.
+This comes from **one unit of each model**. Yours may have a different board or firmware, so make the backup, and compare the numbers below before you write anything.
 
 > ### ⚠️ Read this first
 > - **Mains voltage can kill.** Do all serial work with the button board **off the wall and unplugged from its mains base**. Never connect a computer to a board that has mains power.
@@ -22,13 +22,23 @@ This comes from **one 3-gang unit**. Yours may have a different board or firmwar
 > - The backup contains your **Wi-Fi password and Matter keys**. Never share it.
 > - The sticker on the module is the **Matter pairing code**. Cover it in photos (it's covered in ours).
 
-## Pin map, 3 gang
+## Pin map
+
+**3 gang**
 
 | | Button | Relay **and** light |
 |---|---|---|
 | Top | P7 | P24 |
 | Middle | P10 | P26 |
 | Bottom | P23 | P14 |
+
+**2 gang**: the same pins as the lower two buttons above
+
+| | Button | Relay **and** light |
+|---|---|---|
+| Top | P10 | P26 |
+| Bottom | P23 | P14 |
+
 
 - Buttons are active low and need the internal pull-up.
 - **P10 is also the serial RX pin**, so the ESPHome logger must be off (`baud_rate: 0`).
@@ -148,7 +158,7 @@ esphome compile zm606-3gang.yaml
 | File | What it is | Tested |
 |---|---|---|
 | `zm606-3gang.yaml` | Buttons, relays and lights as normal Home Assistant entities | compiles; **not run on a switch yet** |
-| `zm606-3gang-p2p.yaml` | Calls Shellys, Home Assistant or ACs directly, see below | the same logic runs on our switch |
+| `zm606-3gang-p2p.yaml`, `zm606-2gang-p2p.yaml` | Call Shellys, Home Assistant or ACs directly, see below | the same logic runs on our switches |
 | `pin-finder.yaml` | For mapping other models | an almost identical version mapped the 3 gang |
 
 ## 3. First write, over serial
@@ -176,7 +186,7 @@ esphome upload zm606-3gang.yaml --device <switch address>
 
 ## Bonus: buttons that call devices directly, with no hub
 
-With `zm606-3gang-p2p.yaml`, every button has an **action** and a **target**. You edit both on the device's page in Home Assistant, and the switch keeps them. Button 1 is the top one.
+With `zm606-3gang-p2p.yaml` or `zm606-2gang-p2p.yaml`, every button has an **action** and a **target**. You edit both on the device's page in Home Assistant, and the switch keeps them. Button 1 is the top one.
 
 | Action | Target | The light is bright when |
 |---|---|---|
@@ -194,13 +204,26 @@ Each button also gets, in Home Assistant:
 - **press**: the same as a click on the wall. Two quick ones are a double click. There is also a **long press** button, disabled by default.
 - **round trip**: milliseconds from the press until the Shelly called back (for an AC, until the CoolMaster accepted the command).
 
+The switch itself reports its chip temperature, memory, CPU load, Wi-Fi signal, last round trip and last restart reason (`p2p_chip.yaml`).
+
 How a Shelly button works:
 
 1. A press calls `Switch.Toggle` on the Shelly.
-2. The Shelly switches the light, and its **webhook** calls the switch back.
-3. **Only that callback changes the button's light**, so it also follows changes made from an app or another switch. On our network, press to light took about 90-130 ms.
+2. The Shelly switches the light and reports it, by **webhook** or by **UDP** (next section).
+3. **Only that report sets the button's light**, so it also follows changes made from an app or another switch. On our network, press to light took about 80-130 ms.
 
-Shelly and AC buttons keep working when Home Assistant is down. The switch creates its own webhooks, moves them when you change the target, and corrects them if its address changes. Webhooks aren't resent when they get lost, so it also compares itself with the Shellys once a minute. `http://<switch>/state` shows everything as JSON.
+Shelly and AC buttons keep working when Home Assistant is down. The switch creates its own webhooks, moves them when you change the target, and corrects them if its address changes. Neither webhooks nor UDP messages are resent when they get lost, so it also asks the Shelly 0.8 s after a press that got no answer, and every 10 seconds in any case. `http://<switch>/state` shows everything as JSON.
+
+### UDP: better with many switches
+
+A Shelly calls its webhooks one after the other, and holds at most 20. With 10 webhooks on one output, our last switch heard about it after about a second. Shellys can also send every change once, by UDP multicast, to any number of listeners:
+
+1. On the Shelly's own page: Settings, **RPC over UDP**, destination address `239.255.76.1:4676`, listening port empty.
+2. Restart the Shelly. **Its outputs may switch off or on, depending on its power-on settings.**
+
+The switch notices by itself within a minute, listens to UDP for that Shelly, and removes its own webhooks there. If nothing is heard for 200 seconds, it goes back to webhooks. `via` in `/state` shows which one is in use.
+
+In our test, 97 changes made elsewhere all arrived, in 72 ms (median). An earlier run lost 1 of 90. With a simulated Shelly that never sent UDP, the 10-second check found every change. The Shelly and the switches must be on the same network, and anything on it can read these messages.
 
 ### Callbacks clean up after themselves
 
@@ -236,9 +259,9 @@ A Shelly holds at most 20 webhooks, so old ones shouldn't pile up. Whenever a sw
 | `ZeroDivisionError` | Run `patch_ltchiptool.py`, then build again |
 | MAC is `C8:47:8C:42:00:48`, bad Wi-Fi | Wrong `board_flash.calibration` |
 | Lights stay dark | P11 is being driven; release it |
-| Middle button does nothing | The logger is using P10; set `baud_rate: 0` |
+| The P10 button does nothing | The logger is using P10; set `baud_rate: 0` |
 
-## Help map the 1, 2 and 4 gang models
+## Help map the 1 and 4 gang models
 
 We'll map these ourselves soon. If you get there first: back up, flash `pin-finder.yaml`, press each button and note its pin, then try P24, P26, P14 and P11 with the `drive` action, and open an issue. **Don't post your backup or your pairing code.**
 

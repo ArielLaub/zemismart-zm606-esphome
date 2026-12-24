@@ -17,7 +17,7 @@ def wait_c3():
         if l.startswith("G4"):
             if time.time()-last > 3: say("no contact yet:", l); last = time.time()
         elif time.time()-t > 2: s.write(b"!!RELINK!!"); s.flush(); t = time.time()
-i = skipped = slips = fails = 0
+i = skipped = slips = 0
 while i < N:
     k = None
     try:
@@ -32,14 +32,12 @@ while i < N:
                 if "No response" in str(e): raise
             k.flash_erase_block(ad, EraseSize.SECTOR_4K)
             if not p.strip(b"\xff"): k.check_crc(ad, p)
-            elif fails < 2: k.flash_write_4k(ad, p, crc_check=True)
-            else:   # big packets keep failing: use small ones
-                for o in range(0, 4096, 256): k.flash_write_bytes(ad+o, p[o:o+256], crc_check=True)
-            i += 1; fails = 0
+            else: k.flash_write_4k(ad, p, crc_check=True)
+            i += 1
             if i % 28 == 0: say(f"{100*i//N}%")
         k.reboot_chip()
     except (ValueError, RuntimeError, TimeoutError, OSError) as e:
-        slips += 1; fails += 1; say("lost contact at block", i, "-", str(e)[:80]); time.sleep(.3)
+        slips += 1; say("lost contact at block", i, "-", str(e)[:80]); time.sleep(.3)
     finally:
         if k: k.serial.close()
 say("ALL WRITTEN AND CHECKED. Already right:", skipped, "slips:", slips, "- restarted; look for it on your Wi-Fi")

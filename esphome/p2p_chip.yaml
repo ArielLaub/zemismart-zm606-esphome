@@ -1,0 +1,52 @@
+# Health of the switch's own chip, for Home Assistant (used by every <switch>.yaml).
+debug:
+  update_interval: 60s
+
+sensor:
+  - platform: internal_temperature
+    name: "Chip temperature"
+    update_interval: 60s
+  - platform: wifi_signal
+    name: "Wi-Fi signal"
+    update_interval: 60s
+  - platform: uptime
+    name: "Uptime"
+    update_interval: 60s
+  - platform: debug
+    free: {name: "Free memory"}
+    min_free: {name: "Lowest free memory"}
+  - platform: template
+    name: "Last round trip"   # the last press, whichever button: from the press until its answer came back
+    update_interval: 100ms
+    unit_of_measurement: ms
+    device_class: duration
+    state_class: measurement
+    accuracy_decimals: 0
+    force_update: true
+    entity_category: diagnostic
+    lambda: 'return p2p::last_round_trip();'
+  - platform: template
+    name: "Total memory"   # the chip's RAM; total - free = in use
+    update_interval: 60s
+    unit_of_measurement: "B"
+    device_class: data_size
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    lambda: 'return lt_ram_get_size();'
+  - platform: template
+    name: "CPU load"
+    update_interval: 60s
+    unit_of_measurement: "%"
+    accuracy_decimals: 1
+    state_class: measurement
+    entity_category: diagnostic
+    lambda: 'return p2p::cpu();'
+
+text_sensor:
+  - platform: debug
+    reset_reason: {name: "Last restart reason"}
+  - platform: wifi_info
+    ip_address: {name: "IP address"}
+    bssid: {name: "Access point"}
+  - platform: version
+    name: "Firmware"
