@@ -206,10 +206,10 @@ Shelly and AC buttons keep working when Home Assistant is down. The switch creat
 
 A Shelly holds at most 20 webhooks, so old ones shouldn't pile up. Whenever a switch adds, changes or removes its webhooks on a Shelly, it also looks at the ones other switches left there:
 
-- It asks each of those switches `GET /uses`, which lists the Shelly outputs its buttons use, and removes webhooks that are no longer used.
-- If a switch doesn't answer for 2 minutes, its webhooks are removed. If it was only off, it adds them again when it's back.
+- It asks each of those switches `GET /uses`, which lists the Shelly outputs its buttons use, and removes a webhook only if the switch it points to answers that it no longer uses it.
+- No answer, or an answer from anything else: the webhook stays. So if you take a switch out for good, delete its webhooks on the Shelly yourself, or set its buttons to None first.
 - If a Shelly calls about a button that no longer uses it, the switch ignores the call and cleans up on that Shelly.
-- Only webhooks that match the switches' own name and address pattern are touched.
+- Webhooks that don't match the switches' own name and address pattern aren't even asked about.
 
 ### Notes
 

@@ -7,7 +7,7 @@
 // A double click and a long press each have their own action and target; the light only follows the single click.
 // Only a button that has a double click waits (350 ms) for a second one, and only one that has a long press (600 ms) runs its click on release.
 // Cleanup: whenever a switch adds, changes or removes its callbacks on a Shelly, it also checks everyone else's there. It asks each switch
-// (GET /uses) and removes the callbacks that are no longer used, or whose switch stays silent for 2 minutes. A switch that was only off adds its own again.
+// (GET /uses) and removes a callback only if the unit it points to answers that it doesn't use it. No answer, or anything else there: not ours to touch.
 #pragma once
 #include <Arduino.h>
 #include <WiFi.h>
@@ -31,7 +31,7 @@ struct Target { int8_t type; char ip[16]; int ch; char unit[12]; };
 static int count = 0, led[MAX];
 static Target T[SLOTS] = {};
 static char reg_ip[16] = "";
-struct Sweep { char ip[16]; uint8_t pass, fails; bool again; uint32_t next, silent[8]; };   // a Shelly whose callbacks need a check; ip "" = free
+struct Sweep { char ip[16]; uint8_t pass, fails; bool again; uint32_t next; };   // a Shelly whose callbacks need a check; ip "" = free
 static Sweep sweeps[6] = {};
 static volatile uint32_t cleaned = 0;                    // callbacks removed since startup
 static volatile uint16_t gen[SLOTS];                      // counts edits: results for an older target are dropped
@@ -102,7 +102,7 @@ static void queue_sweep(const char *ip) {
   taskENTER_CRITICAL();
   Sweep *f = nullptr;
   for (auto &w : sweeps) { if (!strcmp(w.ip, ip)) { f = &w; break; } if (!w.ip[0] && !f) f = &w; }
-  if (f && !strcmp(f->ip, ip)) f->again = true;                                                 // already running: one more round after it
+  if (f && !strcmp(f->ip, ip)) { f->again = true; f->next = millis() + 1000; }                   // already queued: start over
   else if (f) { *f = {}; strcpy(f->ip, ip); f->next = millis() + 1000; }
   taskEXIT_CRITICAL();
 }
@@ -146,14 +146,14 @@ static bool ensure_hooks(int i, const Target &g) {
   return ok;
 }
 
-// Does the switch at h.ip still use this callback? 1 yes, 0 no, -1 no answer
+// Does the switch at h.ip still use this callback? 1 yes, 0 no, -1 unknown: no answer, or not a switch like this one
 static int in_use(const char *shelly, const Hook &h, String &peer, String &answer) {
   if (!strcmp(h.ip, reg_ip)) {
     if (h.n > count) return 0;
     Target g = target(h.n - 1); return g.type == SHELLY && !strcmp(g.ip, shelly) && h.name == hook_name(h.n - 1, h.on);
   }
   if (peer != h.ip) { peer = h.ip; answer = http(h.ip, "GET /uses HTTP/1.1\r\nHost: " + peer + "\r\nConnection: close\r\n\r\n", 1); }   // asked once for all its callbacks in a row
-  int p = answer.indexOf("{\"switch\":\""); if (p != 0) return -1;
+  if (!answer.startsWith("{\"switch\":\"") || answer.indexOf("\",\"uses\":[") < 0 || !answer.endsWith("]}")) return -1;
   String owner = answer.substring(11, answer.indexOf("\"", 11));
   return h.name == owner + "-" + String(h.n) + (h.on ? "-on" : "-off") && answer.indexOf("{\"button\":" + String(h.n) + ",\"shelly\":\"" + shelly + "\"") >= 0;
 }
@@ -166,32 +166,30 @@ static bool remove_hook(const char *ip, const Hook &h) {
   }
   return true;
 }
+static void sweep_later(Sweep &w, uint32_t ms) {
+  taskENTER_CRITICAL(); if (!w.again) w.next = millis() + ms; taskEXIT_CRITICAL();             // a request made meanwhile keeps its own, earlier time
+}
 static void end_sweep(Sweep &w) {
   taskENTER_CRITICAL();
-  if (w.again) { w.again = false; w.pass = w.fails = 0; w.next = millis() + 1000; } else w.ip[0] = 0;
+  if (!w.again) w.ip[0] = 0;
   taskEXIT_CRITICAL();
 }
-// One look at a Shelly's callbacks. Unused ones go at once; a switch that doesn't answer is asked again after 1 and 2 minutes.
+// One look at a Shelly's callbacks. Only those whose own switch says so are removed; one that doesn't answer (restarting?) is asked twice more, then left alone.
 static void sweep(Sweep &w) {
   char ip[16]; strcpy(ip, w.ip);
+  if (w.again) { w.again = false; w.pass = w.fails = 0; }
   String list = rpc(ip, "Webhook.List", "{}"); bool ok = list.indexOf("\"hooks\"") >= 0;
-  uint32_t quiet[8] = {}; int nq = 0; String peer, answer; Hook h; int pos = 0;
+  bool unknown = false; String peer, answer; Hook h; int pos = 0;
   while (ok && next_hook(list, pos, h)) {
-    if (uxQueueMessagesWaiting(q)) { w.next = millis() + 1000; return; }                           // a press goes first; start this look again
+    if (uxQueueMessagesWaiting(q)) { sweep_later(w, 1000); return; }                           // a press goes first; start this look again
     int use = in_use(ip, h, peer, answer);
-    if (use < 0) {
-      IPAddress a; a.fromString(h.ip); uint32_t v = (uint32_t) a; bool before = false, listed = false;
-      for (uint32_t x : w.silent) before |= x == v;
-      for (int k = 0; k < nq; k++) listed |= quiet[k] == v;
-      if (w.pass >= 2 && before) use = 0;
-      else if ((w.pass == 0 || before) && !listed && nq < 8) quiet[nq++] = v;
-    }
+    if (use < 0) unknown = true;
     if (use == 0) ok = remove_hook(ip, h);
   }
   // Gone Shelly: stop after 5 tries. If it comes back, its first call to us starts this again (Handler).
-  if (!ok) { if (++w.fails >= 5) end_sweep(w); else w.next = millis() + 5000; return; }
-  if (!nq || w.pass >= 2) { end_sweep(w); return; }
-  memcpy(w.silent, quiet, sizeof quiet); w.pass++; w.fails = 0; w.next = millis() + 60000;
+  if (!ok) { if (++w.fails >= 5) end_sweep(w); else sweep_later(w, 5000); return; }
+  if (!unknown || w.pass >= 2) { end_sweep(w); return; }
+  w.pass++; w.fails = 0; sweep_later(w, 20000);
 }
 
 // One CoolMaster command; returns the reply, "" if there was none. Prompt ">" before and after.
@@ -239,7 +237,7 @@ static void do_press(int slot) {
 
 // Presses first; otherwise one button's check at a time: AC only at startup and 3 s after a press, Shelly once a minute (its callbacks have no retries).
 static void worker(void *) {
-  static uint8_t fails[MAX] = {};
+  static uint8_t fails[MAX] = {}; static uint16_t seen[MAX] = {};
   for (;;) {
     int8_t b;
     if (xQueueReceive(q, &b, pdMS_TO_TICKS(100)) == pdTRUE) { do_press(b); continue; }
@@ -251,6 +249,7 @@ static void worker(void *) {
     for (int i = 0; i < count; i++) {
       if ((int32_t) (millis() - next_check[i]) < 0) continue;
       uint16_t v = gen[i]; Target g = target(i); uint32_t wait = 60000;
+      if (seen[i] != v) { seen[i] = v; fails[i] = 0; }                         // edited: forget the old target's failures
       next_check[i] = millis() + wait;                                         // an edit meanwhile overrides it
       if (g.type == SHELLY) {
         bool ok = ensure_hooks(i, g) && shelly_state(i, g, v);
