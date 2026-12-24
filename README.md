@@ -33,7 +33,7 @@ The models share their pins, counted from the bottom button up:
 | P10 | P26 | 3 | 2 | 1 (top) |
 | P23 | P14 | 4 (bottom) | 3 (bottom) | 2 (bottom) |
 
-P6 was found by how it behaves electrically (it reads low at rest, like the other light pins). We haven't tested the relay on it.
+All of these are confirmed on switches in a wall, except the relay on P6: only its light is tested.
 
 - Buttons are active low and need the internal pull-up.
 - **P10 is also the serial RX pin**, so the ESPHome logger must be off (`baud_rate: 0`).
