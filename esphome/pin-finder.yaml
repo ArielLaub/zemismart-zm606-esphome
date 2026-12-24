@@ -1,4 +1,4 @@
-# Finds which chip pin does what on an unknown board (use it for the 1 and 4 gang models).
+# Finds which chip pin does what on an unknown board (use it for the 1 gang model).
 # Buttons: press one and see which "Pxx" turns on; History keeps the presses through a Wi-Fi drop.
 # Lights and relays: the "drive" action (Home Assistant: esphome.pin_finder_drive) sets one pin. mode 0 low, 1 high, 2 release.
 esphome:

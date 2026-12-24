@@ -1,0 +1,57 @@
+# Zemismart ZM606, 4 gang, without a hub: each button calls a Shelly (Gen2+), Home Assistant or a CoolMaster AC directly.
+# Logic: p2p_switch.h. One button: p2p_button.yaml.
+esphome:
+  name: zm606-4gang-p2p
+  includes: [p2p_switch.h]
+  on_boot:
+    priority: -100
+    then:
+      - lambda: |-
+          // p2p::ac_names = {{"L1.001", "Bedroom"}};   // optional: CoolMaster unit names for the status text
+          p2p::setup({6, 24, 26, 14});   // the relay/light pins, top first
+  platformio_options:
+    # Uascent's published key. Needed for the first (serial) write; the tool that uses it must be patched: tools/patch_ltchiptool.py
+    board_build.bkcrypt_coeffs: "4862379a8612784b85c5e25875754528"
+    board_build.bkota.key: "0123456789ABCDEF0123456789ABCDEF"
+    board_build.bkota.iv: "0123456789ABCDEF"
+    # Uascent's flash layout (it differs from Tuya's)
+    board_flash.app: "0x011000+0x132000"
+    board_flash.download: "0x143000+0xAE000"
+    board_flash.kvs: "0x1F1000+0x5000"          # the default lies inside the download area
+    board_flash.calibration: "0x1F6000+0x1000"  # wrong value = default MAC and bad Wi-Fi
+
+bk72xx:
+  board: generic-bk7231n-qfn32-tuya
+
+logger:
+  baud_rate: 0   # P10 is both the serial RX and the third button
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+api:
+  homeassistant_services: true
+  homeassistant_states: true
+  reboot_timeout: 0s   # keep running without Home Assistant
+  encryption:
+    key: !secret api_key
+
+web_server_base:
+
+interval:
+  - interval: 10ms
+    then: [{lambda: 'p2p::loop();'}]
+
+# Button 1 is the top one. The action and target here are only the first values: edit them on the device's page in Home Assistant.
+packages:
+  chip: !include p2p_chip.yaml   # temperature, memory, CPU load, Wi-Fi...; optional
+  button_1: !include {file: p2p_button.yaml, vars: {n: 1, pin: P8, action: Shelly, target: 192.168.1.101/1}}
+  button_2: !include {file: p2p_button.yaml, vars: {n: 2, pin: P7, action: Shelly, target: 192.168.1.101/2}}
+  button_3: !include {file: p2p_button.yaml, vars: {n: 3, pin: P10, action: Shelly, target: 192.168.1.101/3}}
+  button_4: !include {file: p2p_button.yaml, vars: {n: 4, pin: P23, action: None, target: ""}}

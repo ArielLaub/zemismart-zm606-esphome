@@ -11,7 +11,7 @@ The [Zemismart ZM606](https://www.zemismart.com/products/zm606) is a push-button
 | **3 gang** | done, see below | ESPHome runs on a real unit in a wall; Wi-Fi updates work |
 | 1 gang | not mapped yet | planned |
 | **2 gang** | done, see below | ESPHome runs on a real unit in a wall |
-| 4 gang | not mapped yet | the pin finder runs on one; map coming |
+| **4 gang** | done, see below | ESPHome runs on a real unit in a wall |
 
 This comes from **one unit of each model**. Yours may have a different board or firmware, so make the backup, and compare the numbers below before you write anything.
 
@@ -24,21 +24,16 @@ This comes from **one unit of each model**. Yours may have a different board or 
 
 ## Pin map
 
-**3 gang**
+The models share their pins, counted from the bottom button up:
 
-| | Button | Relay **and** light |
-|---|---|---|
-| Top | P7 | P24 |
-| Middle | P10 | P26 |
-| Bottom | P23 | P14 |
+| Button (its pin) | Relay **and** light | 4 gang | 3 gang | 2 gang |
+|---|---|---|---|---|
+| P8 | P6 | 1 (top) | | |
+| P7 | P24 | 2 | 1 (top) | |
+| P10 | P26 | 3 | 2 | 1 (top) |
+| P23 | P14 | 4 (bottom) | 3 (bottom) | 2 (bottom) |
 
-**2 gang**: the same pins as the lower two buttons above
-
-| | Button | Relay **and** light |
-|---|---|---|
-| Top | P10 | P26 |
-| Bottom | P23 | P14 |
-
+P6 was found by how it behaves electrically (it reads low at rest, like the other light pins). We haven't tested the relay on it.
 
 - Buttons are active low and need the internal pull-up.
 - **P10 is also the serial RX pin**, so the ESPHome logger must be off (`baud_rate: 0`).
@@ -158,7 +153,7 @@ esphome compile zm606-3gang.yaml
 | File | What it is | Tested |
 |---|---|---|
 | `zm606-3gang.yaml` | Buttons, relays and lights as normal Home Assistant entities | compiles; **not run on a switch yet** |
-| `zm606-3gang-p2p.yaml`, `zm606-2gang-p2p.yaml` | Call Shellys, Home Assistant or ACs directly, see below | the same logic runs on our switches |
+| `zm606-2gang-p2p.yaml`, `zm606-3gang-p2p.yaml`, `zm606-4gang-p2p.yaml` | Call Shellys, Home Assistant or ACs directly, see below | the same logic runs on our switches |
 | `pin-finder.yaml` | For mapping other models | an almost identical version mapped the 3 gang |
 
 ## 3. First write, over serial
@@ -186,7 +181,7 @@ esphome upload zm606-3gang.yaml --device <switch address>
 
 ## Bonus: buttons that call devices directly, with no hub
 
-With `zm606-3gang-p2p.yaml` or `zm606-2gang-p2p.yaml`, every button has an **action** and a **target**. You edit both on the device's page in Home Assistant, and the switch keeps them. Button 1 is the top one.
+With the `-p2p.yaml` file for your model, every button has an **action** and a **target**. You edit both on the device's page in Home Assistant, and the switch keeps them. Button 1 is the top one.
 
 | Action | Target | The light is bright when |
 |---|---|---|
@@ -258,12 +253,13 @@ A Shelly holds at most 20 webhooks, so old ones shouldn't pile up. Whenever a sw
 | Written, but nothing happens | The chip may still be in its bootloader: power-cycle it. The jig's EN pin never reset ours |
 | `ZeroDivisionError` | Run `patch_ltchiptool.py`, then build again |
 | MAC is `C8:47:8C:42:00:48`, bad Wi-Fi | Wrong `board_flash.calibration` |
+| On the Wi-Fi, but only port 8892 answers | ESPHome's safe mode, after many short power-ups: upload again over Wi-Fi |
 | Lights stay dark | P11 is being driven; release it |
 | The P10 button does nothing | The logger is using P10; set `baud_rate: 0` |
 
-## Help map the 1 and 4 gang models
+## Help map the 1 gang model
 
-We'll map these ourselves soon. If you get there first: back up, flash `pin-finder.yaml`, press each button and note its pin, then try P24, P26, P14 and P11 with the `drive` action, and open an issue. **Don't post your backup or your pairing code.**
+We'll map it when we get to it; going by the others, P23 and P14 are a good first guess. If you get there first: back up, flash `pin-finder.yaml`, press each button and note its pin, then try P24, P26, P14 and P11 with the `drive` action, and open an issue. **Don't post your backup or your pairing code.**
 
 ## Credits
 
